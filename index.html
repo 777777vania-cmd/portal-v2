@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>Portal 3D Extended</title>
+<style>
+body{margin:0;overflow:hidden;background:black;font-family:Arial}
+#ui{position:absolute;top:10px;left:10px;color:white}
+#story{position:absolute;bottom:20px;left:50%;transform:translateX(-50%);
+color:white;background:rgba(0,0,0,0.7);padding:15px;border-radius:12px;
+max-width:700px;text-align:center}
+</style>
+</head>
+<body>
+<div id="ui"></div>
+<div id="story"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.155.0/build/three.min.js"></script>
+<script>
+
+let scene=new THREE.Scene();
+scene.background=new THREE.Color(0x101010);
+
+let camera=new THREE.PerspectiveCamera(75,innerWidth/innerHeight,0.1,1000);
+let renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(innerWidth,innerHeight);
+document.body.appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff,0.4));
+let light=new THREE.DirectionalLight(0xffffff,1);
+light.position.set(10,20,10);
+scene.add(light);
+
+window.addEventListener("resize",()=>{
+camera.aspect=innerWidth/innerHeight;
+camera.updateProjectionMatrix();
+renderer.setSize(innerWidth,innerHeight);
+});
+
+document.body.addEventListener("click",()=>document.body.requestPointerLock());
+
+let pitch=0,yaw=0;
+document.addEventListener("mousemove",e=>{
+if(document.pointerLockElement===document.body){
+yaw-=e.movementX*0.002;
+pitch-=e.movementY*0.002;
+pitch=Math.max(-Math.PI/2,Math.min(Math.PI/2,pitch));
+camera.rotation.set(pitch,yaw,0);
+}});
+
+let keys={};
+document.addEventListener("keydown",e=>keys[e.key.toLowerCase()]=true);
+document.addEventListener("keyup",e=>keys[e.key.toLowerCase()]=false);
+
+let player={
+vel:new THREE.Vector3(),
+radius:0.4,
+canJump:false,
+health:100
+};
+
+let gravity=-0.015;
+let speed=0.09;
+let jump=0.35;
+
+camera.position.set(0,2,5);
+
+let colliders=[],objects=[],projectiles=[];
+
+function box(x,y,z,w,h,d,color=0x555555,collide=true){
+let geo=new THREE.BoxGeometry(w,h,d);
+let mat=new THREE.MeshStandardMaterial({color});
+let mesh=new THREE.Mesh(geo,mat);
+mesh.position.set(x,y,z);
+scene.add(mesh);
+if(collide) colliders.push(mesh);
+objects.push(mesh);
+return mesh;
+}
+
+function clearLevel(){
+[...objects,...projectiles].forEach(o=>scene.remove(o));
+objects=[];projectiles=[];colliders=[];
+if(portals.blue)scene.remove(portals.blue);
+if(portals.orange)scene.remove(portals.orange);
+portals.blue=null;portals.orange=null;
+}
+
+let portals={blue:null,orange:null};
+
+function portal(color,point,normal){
+let geo=new THREE.CircleGeometry(1,32);
+let mat=new THREE.MeshBasicMaterial({color});
+let mesh=new THREE.Mesh(geo,mat);
+mesh.position.copy(point);
+mesh.lookAt(point.clone().add(normal));
+scene.add(mesh);
+return mesh;
+}
+
+document.addEventListener("mousedown",e=>{
+let ray=new THREE.Raycaster();
+ray.setFromCamera(new THREE.Vector2(0,0),camera);
+let hits=ray.intersectObjects(colliders);
+if(hits.length){
+let h=hits[0];
+if(e.button===0){
+if(portals.blue)scene.remove(portals.blue);
+portals.blue=portal(0x0066ff,h.point,h.face.normal);
+}
+if(e.button===2){
+if(portals.orange)scene.remove(portals.orange);
+portals.orange=portal(0xff8800,h.point,h.face.normal);
+}}});
+
+function teleport(){
+if(!portals.blue||!portals.orange)return;
+if(camera.position.distanceTo(portals.blue.position)<1){
+camera.position.copy(portals.orange.position.clone().add(new THREE.Vector3(0,1,0)));
+}
+if(camera.position.distanceTo(portals.orange.position)<1){
+camera.position.copy(portals.blue.position.clone().add(new THREE.Vector3(0,1,0)));
+}}
+
+function physics(){
+let dir=new THREE.Vector3();
+if(keys["w"])dir.z-=1;
+if(keys["s"])dir.z+=1;
+if(keys["a"])dir.x-=1;
+if(keys["d"])dir.x+=1;
+dir.normalize();
+camera.translateX(dir.x*speed);
+camera.translateZ(dir.z*speed);
+
+player.vel.y+=gravity;
+camera.position.y+=player.vel.y;
+
+if(camera.position.y<2){
+camera.position.y=2;
+player.vel.y=0;
+player.canJump=true;
+}
+
+if(keys[" "]&&player.canJump){
+player.vel.y=jump;
+player.canJump=false;
+}
+
+let sphere=new THREE.Sphere(camera.position,player.radius);
+colliders.forEach(c=>{
+let b=new THREE.Box3().setFromObject(c);
+if(b.intersectsSphere(sphere)){
+if(camera.position.y<b.max.y){
+camera.position.y=b.max.y+1;
+player.vel.y=0;
+player.canJump=true;
+}}});
+}
+
+function turret(x,z){
+let t=box(x,1,z,1,2,1,0xaa0000,false);
+t.update=()=>{
+let dir=camera.position.clone().sub(t.position).normalize();
+if(Math.random()<0.02){
+let g=new THREE.SphereGeometry(0.2,8,8);
+let m=new THREE.MeshBasicMaterial({color:0xff0000});
+let p=new THREE.Mesh(g,m);
+p.position.copy(t.position);
+p.vel=dir.clone().multiplyScalar(0.4);
+scene.add(p);
+projectiles.push(p);
+}
+};
+t.damage=0;
+return t;
+}
+
+function updateProjectiles(){
+projectiles.forEach(p=>{
+p.position.add(p.vel);
+if(p.position.distanceTo(camera.position)<1){
+player.health-=5;
+}
+});
+}
+
+function laser(x,z){
+let g=new THREE.BoxGeometry(0.2,5,0.2);
+let m=new THREE.MeshBasicMaterial({color:0xff0000});
+let l=new THREE.Mesh(g,m);
+l.position.set(x,2.5,z);
+scene.add(l);
+objects.push(l);
+return l;
+}
+
+let levels=[
+{story:"Камера 1: Освой порталы.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+box(0,5,-20,40,10,1);
+}},
+{story:"Камера 2: Прыгни выше.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+box(0,5,-20,40,10,1);
+box(0,6,-5,6,1,6);
+}},
+{story:"Камера 3: Турель.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+turret(0,-5);
+}},
+{story:"Камера 4: Лазер.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+laser(0,-5);
+}},
+{story:"Камера 5: Комбинация.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+turret(-5,-5);
+laser(5,-5);
+}},
+{story:"Камера 6: Узкая комната.",
+build:()=>{
+box(0,-0.5,0,20,1,20);
+}},
+{story:"Камера 7: Две турели.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+turret(-5,-5);
+turret(5,-5);
+}},
+{story:"Камера 8: Последний тест.",
+build:()=>{
+box(0,-0.5,0,40,1,40);
+turret(0,-5);
+laser(5,-5);
+}},
+{story:"БОСС: Уничтожь ядро.",
+build:()=>{
+box(0,-0.5,0,50,1,50);
+let boss=box(0,5,-10,4,4,4,0x8800ff,false);
+boss.hp=100;
+boss.update=()=>{
+if(Math.random()<0.03){
+let dir=camera.position.clone().sub(boss.position).normalize();
+let g=new THREE.SphereGeometry(0.4,8,8);
+let m=new THREE.MeshBasicMaterial({color:0xff00ff});
+let p=new THREE.Mesh(g,m);
+p.position.copy(boss.position);
+p.vel=dir.multiplyScalar(0.5);
+scene.add(p);
+projectiles.push(p);
+}
+};
+objects.push(boss);
+}}
+];
+
+let levelIndex=0;
+
+function loadLevel(i){
+clearLevel();
+levelIndex=i;
+levels[i].build();
+document.getElementById("story").innerText=levels[i].story;
+document.getElementById("ui").innerText="Level "+(i+1)+" | HP: "+player.health;
+camera.position.set(0,2,5);
+}
+
+document.addEventListener("keydown",e=>{
+if(e.key==="r")loadLevel(levelIndex);
+if(e.key==="n"&&levelIndex<levels.length-1)loadLevel(levelIndex+1);
+});
+
+function animate(){
+requestAnimationFrame(animate);
+physics();
+teleport();
+updateProjectiles();
+objects.forEach(o=>o.update&&o.update());
+document.getElementById("ui").innerText="Level "+(levelIndex+1)+" | HP: "+player.health;
+renderer.render(scene,camera);
+}
+
+loadLevel(0);
+animate();
+
+</script>
+</body>
+</html>
